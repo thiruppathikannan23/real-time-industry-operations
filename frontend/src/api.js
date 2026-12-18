@@ -1,4 +1,6 @@
 const TOKEN_KEY = 'industrix_auth_token';
+const rawBase = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+const API_BASE = rawBase ? (rawBase.endsWith('/api') ? rawBase : `${rawBase}/api`) : '/api';
 
 export function getStoredToken() {
   return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || '';
@@ -22,7 +24,8 @@ export function clearStoredToken() {
 }
 
 async function request(path, options = {}) {
-  const url = path.startsWith('/api') ? path : `/api${path}`;
+  const cleanPath = path.startsWith('/api') ? path.slice(4) : path;
+  const url = `${API_BASE}${cleanPath.startsWith('/') ? cleanPath : `/${cleanPath}`}`;
   const token = getStoredToken();
   const headers = {
     'Content-Type': 'application/json',
