@@ -42,24 +42,21 @@ export default function App() {
   }, [toast]);
 
   const activeCount = Array.isArray(activeAlerts) ? activeAlerts.length : 0;
-  const currentTitle = NAV_ITEMS.find((n) => n.id === page)?.label || 'Dashboard';
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-badge">OC</div>
-          <div>
-            <div className="brand-name">OpsCore</div>
-            <div className="brand-sub">Industry Operations</div>
-          </div>
+    <div className="vela-shell">
+      <header className="vela-nav">
+        <div className="vela-brand" onClick={() => setPage('dashboard')}>
+          <span className="vela-dot" aria-hidden="true" />
+          <span className="vela-wordmark">opscore</span>
+          <span className="vela-brand-tag">Industry Operations</span>
         </div>
 
-        <nav className="nav-list">
+        <nav className="vela-nav-links" aria-label="Main navigation">
           {NAV_ITEMS.map((item) => (
             <button
               key={item.id}
-              className={`nav-item ${page === item.id ? 'active' : ''}`}
+              className={`vela-nav-btn ${page === item.id ? 'active' : ''}`}
               onClick={() => setPage(item.id)}
             >
               <span>{item.label}</span>
@@ -70,67 +67,52 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="sidebar-foot">
-          <div className="small-muted">IT HAPPENS @ RAALE #18</div>
-          <div className="small-muted">
-            {pollError ? 'Backend unreachable' : 'Connected via /api'}
+        <div className="vela-nav-right">
+          <div className="live-pill">
+            <span className={`live-dot ${pollError ? 'offline' : ''}`} />
+            <span>{pollError ? 'Offline' : 'Live · Auto-refresh 5s'}</span>
           </div>
+          <button
+            className={`btn-outline-ink ${activeCount > 0 ? 'filled' : ''}`}
+            onClick={() => setPage('alerts')}
+            title="View Active Alerts"
+          >
+            <span>Alerts</span>
+            <span className="bell-count">{activeCount}</span>
+          </button>
         </div>
-      </aside>
+      </header>
 
-      <div className="main-shell">
-        <header className="topbar">
-          <h1>{currentTitle}</h1>
-          <div className="topbar-right">
-            <div className="live-pill">
-              <span className={`live-dot ${pollError ? 'offline' : ''}`} />
-              <span>{pollError ? 'Offline' : 'Live · Auto-refresh 5s'}</span>
-            </div>
-            <button
-              className={`bell-btn ${activeCount > 0 ? 'has-alerts' : ''}`}
-              onClick={() => setPage('alerts')}
-              title="View Active Alerts"
-            >
-              <span className="bell-icon" aria-hidden="true">
-                🔔
-              </span>
-              <span>Alerts</span>
-              <span className="bell-count">{activeCount}</span>
-            </button>
-          </div>
-        </header>
+      {toast && (
+        <div className={`toast toast-${toast.type}`}>
+          <span>{toast.message}</span>
+          <button className="btn-close" onClick={() => setToast(null)}>
+            ×
+          </button>
+        </div>
+      )}
 
-        {toast && (
-          <div className={`toast toast-${toast.type}`}>
-            <span>{toast.message}</span>
-            <button className="btn-close" onClick={() => setToast(null)}>
-              ×
-            </button>
-          </div>
+      <main className="main-content">
+        {page === 'dashboard' && (
+          <Dashboard
+            onNavigate={setPage}
+            onNotify={notify}
+            onRefreshAlerts={reloadAlerts}
+          />
         )}
-
-        <main className="main-content">
-          {page === 'dashboard' && (
-            <Dashboard
-              onNavigate={setPage}
-              onNotify={notify}
-              onRefreshAlerts={reloadAlerts}
-            />
-          )}
-          {page === 'inventory' && (
-            <Inventory onNotify={notify} onRefreshAlerts={reloadAlerts} />
-          )}
-          {page === 'crm' && <CRM onNotify={notify} />}
-          {page === 'attendance' && <Attendance onNotify={notify} />}
-          {page === 'supply' && (
-            <SupplyChain onNotify={notify} onRefreshAlerts={reloadAlerts} />
-          )}
-          {page === 'alerts' && (
-            <Alerts onNotify={notify} onRefreshAlerts={reloadAlerts} />
-          )}
-          {page === 'activity' && <Activity />}
-        </main>
-      </div>
+        {page === 'inventory' && (
+          <Inventory onNotify={notify} onRefreshAlerts={reloadAlerts} />
+        )}
+        {page === 'crm' && <CRM onNotify={notify} />}
+        {page === 'attendance' && <Attendance onNotify={notify} />}
+        {page === 'supply' && (
+          <SupplyChain onNotify={notify} onRefreshAlerts={reloadAlerts} />
+        )}
+        {page === 'alerts' && (
+          <Alerts onNotify={notify} onRefreshAlerts={reloadAlerts} />
+        )}
+        {page === 'activity' && <Activity />}
+      </main>
     </div>
   );
 }
