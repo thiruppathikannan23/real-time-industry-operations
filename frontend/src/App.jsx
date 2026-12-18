@@ -3,6 +3,11 @@ import { api } from './api';
 import { usePolling } from './hooks/usePolling';
 import Dashboard from './pages/Dashboard';
 import Inventory from './pages/Inventory';
+import CRM from './pages/CRM';
+import Attendance from './pages/Attendance';
+import SupplyChain from './pages/SupplyChain';
+import Alerts from './pages/Alerts';
+import Activity from './pages/Activity';
 import './App.css';
 
 const NAV_ITEMS = [
@@ -115,11 +120,15 @@ export default function App() {
           {page === 'inventory' && (
             <Inventory onNotify={notify} onRefreshAlerts={reloadAlerts} />
           )}
-          {page !== 'dashboard' && page !== 'inventory' && (
-            <div className="panel state-box">
-              {currentTitle} module will be added in Phase 3.
-            </div>
+          {page === 'crm' && <CRM onNotify={notify} />}
+          {page === 'attendance' && <Attendance onNotify={notify} />}
+          {page === 'supply' && (
+            <SupplyChain onNotify={notify} onRefreshAlerts={reloadAlerts} />
           )}
+          {page === 'alerts' && (
+            <Alerts onNotify={notify} onRefreshAlerts={reloadAlerts} />
+          )}
+          {page === 'activity' && <Activity />}
         </main>
       </div>
     </div>
