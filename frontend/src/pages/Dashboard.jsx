@@ -1,6 +1,21 @@
 import { useCallback } from 'react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { api } from '../api';
 import { usePolling } from '../hooks/usePolling';
+
+const PIE_COLORS = ['#16a34a', '#d97706', '#dc2626'];
 
 function formatINR(value) {
   return new Intl.NumberFormat('en-IN', {
@@ -34,6 +49,17 @@ export default function Dashboard({ onNavigate, onNotify, onRefreshAlerts }) {
   }
 
   const d = data || {};
+  const stockByCategory = d.stockByCategory || [];
+  const transactionsByDay = (d.transactionsByDay || []).map((row) => ({
+    ...row,
+    shortDate: row.date.slice(5),
+  }));
+  const att = d.attendanceToday || { present: 0, late: 0, absent: 0 };
+  const attendancePieData = [
+    { name: 'Present', value: att.present },
+    { name: 'Late', value: att.late },
+    { name: 'Absent', value: att.absent },
+  ].filter((item) => item.value > 0);
 
   return (
     <div className="page-stack">
@@ -93,6 +119,89 @@ export default function Dashboard({ onNavigate, onNotify, onRefreshAlerts }) {
           <strong className="kpi-value">{d.pendingShipments ?? 0}</strong>
           <span className="kpi-sub">Ordered / In Transit</span>
         </div>
+      </div>
+
+      <div className="charts-grid">
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2>Stock by Category</h2>
+              <p className="muted">Units distributed across categories</p>
+            </div>
+          </div>
+          {stockByCategory.length ? (
+            <ResponsiveContainer width="100%" height={260}>
+              <BarChart data={stockByCategory} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="category" tick={{ fontSize: 12 }} />
+                <YAxis tick={{ fontSize: 12 }} />
+                <Tooltip />
+                <Bar dataKey="quantity" name="Units" fill="#2563eb" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="state-box">No category stock data yet.</div>
+          )}
+        </section>
+
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2>Stock In vs Out (7 Days)</h2>
+              <p className="muted">Daily inbound and outbound unit volume</p>
+            </div>
+          </div>
+          {transactionsByDay.length ? (
+            <ResponsiveContainer width="100%" height={260}>
+              <BarChart data={transactionsByDay} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="shortDate" tick={{ fontSize: 12 }} />
+                <YAxis tick={{ fontSize: 12 }} />
+                <Tooltip />
+                <Legend />
+                <Bar dataKey="in" name="Stock In" fill="#16a34a" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="out" name="Stock Out" fill="#dc2626" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="state-box">No transaction history in the last 7 days.</div>
+          )}
+        </section>
+
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2>Attendance Today</h2>
+              <p className="muted">Live shift attendance breakdown</p>
+            </div>
+          </div>
+          {attendancePieData.length ? (
+            <ResponsiveContainer width="100%" height={260}>
+              <PieChart>
+                <Pie
+                  data={attendancePieData}
+                  dataKey="value"
+                  nameKey="name"
+                  cx="50%"
+                  cy="50%"
+                  outerRadius={82}
+                  label
+                >
+                  {attendancePieData.map((entry, idx) => (
+                    <Cell
+                      key={entry.name}
+                      fill={PIE_COLORS[idx % PIE_COLORS.length]}
+                    />
+                  ))}
+                </Pie>
+                <Tooltip />
+                <Legend />
+              </PieChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="state-box">No attendance marked today yet.</div>
+          )}
+        </section>
       </div>
 
       <div className="two-col-grid">
