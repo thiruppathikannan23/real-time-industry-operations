@@ -308,7 +308,7 @@ function seedDatabase() {
     `);
     insertUser.run(
       null,
-      'admin@opscore.io',
+      'admin@industrix.io',
       'ADM-001',
       'Operations Manager',
       'admin',
@@ -316,7 +316,7 @@ function seedDatabase() {
     );
     insertUser.run(
       emp2 ? emp2.id : null,
-      'priya@opscore.io',
+      'priya@industrix.io',
       'EMP-002',
       'Priya Nair',
       'employee',
@@ -324,13 +324,18 @@ function seedDatabase() {
     );
     insertUser.run(
       emp1 ? emp1.id : null,
-      'robert@opscore.io',
+      'robert@industrix.io',
       'EMP-001',
       'Robert Alvarez',
       'employee',
       hashPassword('Employee@123')
     );
   }
+
+  // Migrate any legacy @opscore.io demo emails to @industrix.io
+  db.prepare(
+    "UPDATE users SET email = REPLACE(email, '@opscore.io', '@industrix.io') WHERE email LIKE '%@opscore.io'"
+  ).run();
 
   // Seed default app settings
   const insertSetting = db.prepare(

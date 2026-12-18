@@ -1,4 +1,4 @@
-const TOKEN_KEY = 'opscore_auth_token';
+const TOKEN_KEY = 'industrix_auth_token';
 
 export function getStoredToken() {
   return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || '';
@@ -40,7 +40,7 @@ async function request(path, options = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && !url.includes('/auth/login') && !url.includes('/attendance/check-')) {
-      window.dispatchEvent(new CustomEvent('opscore:unauthorized'));
+      window.dispatchEvent(new CustomEvent('industrix:unauthorized'));
     }
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;

@@ -70,8 +70,8 @@ export default function App() {
       setUser(null);
       setPage('login');
     }
-    window.addEventListener('opscore:unauthorized', handleUnauthorized);
-    return () => window.removeEventListener('opscore:unauthorized', handleUnauthorized);
+    window.addEventListener('industrix:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('industrix:unauthorized', handleUnauthorized);
   }, []);
 
   const loadActiveAlerts = useCallback(() => {
@@ -140,7 +140,7 @@ export default function App() {
       <header className="vela-nav">
         <div className="vela-brand" onClick={() => navigateTo('dashboard')}>
           <span className="vela-dot" aria-hidden="true" />
-          <span className="vela-wordmark">opscore</span>
+          <span className="vela-wordmark">industrix</span>
           <span className="vela-brand-tag">Industry Operations</span>
         </div>
 

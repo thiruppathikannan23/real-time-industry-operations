@@ -70,7 +70,7 @@ export default function Login({ onLoginSuccess }) {
         <div className="login-hero-side">
           <div className="login-brand-row">
             <span className="login-brand-dot" />
-            <span className="login-brand-text">opscore</span>
+            <span className="login-brand-text">industrix</span>
           </div>
           <h1 className="login-hero-title">
             Real-Time Industry Operations Management System
@@ -112,7 +112,7 @@ export default function Login({ onLoginSuccess }) {
         <div className="login-card-side">
           <div className="login-card">
             <div className="login-card-header">
-              <h2>Sign in to OpsCore</h2>
+              <h2>Sign in to Industrix</h2>
               <p>Access your operations workspace</p>
             </div>
 
@@ -133,7 +133,7 @@ export default function Login({ onLoginSuccess }) {
                 <input
                   type="text"
                   className="login-input"
-                  placeholder="admin@opscore.io or EMP-002"
+                  placeholder="admin@industrix.io or EMP-002"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   autoComplete="username"
@@ -194,19 +194,19 @@ export default function Login({ onLoginSuccess }) {
                 <button
                   type="button"
                   className="demo-pill"
-                  onClick={() => fillDemo('admin@opscore.io', 'Admin@123')}
+                  onClick={() => fillDemo('admin@industrix.io', 'Admin@123')}
                 >
                   <strong>Admin / Manager</strong>
-                  <span>admin@opscore.io · ADM-001</span>
+                  <span>admin@industrix.io · ADM-001</span>
                   <code>Admin@123</code>
                 </button>
                 <button
                   type="button"
                   className="demo-pill"
-                  onClick={() => fillDemo('priya@opscore.io', 'Employee@123')}
+                  onClick={() => fillDemo('priya@industrix.io', 'Employee@123')}
                 >
                   <strong>Employee (Priya)</strong>
-                  <span>priya@opscore.io · EMP-002</span>
+                  <span>priya@industrix.io · EMP-002</span>
                   <code>Employee@123</code>
                 </button>
               </div>

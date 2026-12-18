@@ -6,7 +6,7 @@ const db = require('./db');
 const app = express();
 const PORT = Number(process.env.PORT) || 4001;
 const AUTH_SECRET =
-  process.env.AUTH_SECRET || 'opscore-hackathon-signing-key-2026';
+  process.env.AUTH_SECRET || 'industrix-hackathon-signing-key-2026';
 
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));

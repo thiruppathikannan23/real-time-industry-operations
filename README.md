@@ -1,8 +1,8 @@
-# OpsCore — Real-Time Industry Operations Management System
+# Industrix — Real-Time Industry Operations Management System
 
 Hackathon Project: **IT HAPPENS @ RAALE #18**
 
-OpsCore is a full-stack operations command platform that unifies industrial inventory control, automated low-stock alerting, CRM accounts, shift attendance, inbound supply-chain deliveries, and full activity auditing in one real-time dashboard.
+Industrix is a full-stack operations command platform that unifies industrial inventory control, automated low-stock alerting, CRM accounts, shift attendance, inbound supply-chain deliveries, and full activity auditing in one real-time dashboard.
 
 ## Features
 - **Live Operations Dashboard**: Auto-polling KPI cards (products, stock units, ₹ valuation, low-stock count, active alerts, CRM customers, present staff today, pending shipments) + Recharts visualizations (`Stock by Category`, `Stock In vs Out (7 Days)`, `Attendance Today`).
