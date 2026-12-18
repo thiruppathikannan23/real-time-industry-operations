@@ -8,7 +8,34 @@ const PORT = Number(process.env.PORT) || 4001;
 const AUTH_SECRET =
   process.env.AUTH_SECRET || 'industrix-hackathon-signing-key-2026';
 
-app.use(cors());
+const DEFAULT_ALLOWED_ORIGINS = [
+  'http://localhost:5174',
+  'http://localhost:5173',
+  'http://127.0.0.1:5174',
+  'http://127.0.0.1:5173',
+  'https://real-time-industry-operations-44y4.vercel.app',
+];
+
+const envOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+const allowedOrigins = new Set([...DEFAULT_ALLOWED_ORIGINS, ...envOrigins]);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow server-to-server calls, curl, health checks, and hardware webhooks (no Origin header)
+      if (!origin || allowedOrigins.has(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin ${origin} not allowed by CORS`));
+    },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  })
+);
 app.use(express.json({ limit: '1mb' }));
 
 // Helper functions
@@ -2999,6 +3026,12 @@ app.get('/api/dashboard', requireAuth, (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  const status = err.statusCode || (err.message?.includes('CORS') ? 403 : 500);
+  return res.status(status).json({ error: err.message || 'Internal server error' });
 });
 
 app.listen(PORT, (err) => {

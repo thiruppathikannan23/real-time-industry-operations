@@ -1,8 +1,15 @@
+const fs = require('node:fs');
 const path = require('path');
 const crypto = require('node:crypto');
 const Database = require('better-sqlite3');
 
-const dbPath = path.join(__dirname, 'operations.db');
+const dbPath = process.env.DB_PATH
+  ? path.resolve(process.env.DB_PATH)
+  : process.env.DATA_DIR
+    ? path.join(path.resolve(process.env.DATA_DIR), 'operations.db')
+    : path.join(__dirname, 'operations.db');
+
+fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 const db = new Database(dbPath);
 
 // Enable foreign key constraints
