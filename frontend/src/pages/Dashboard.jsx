@@ -130,6 +130,150 @@ export default function Dashboard({ onNavigate, onNotify, onRefreshAlerts }) {
   }
 
   const d = data || {};
+
+  if (d.role === 'employee') {
+    const emp = d.employeeProfile;
+    const todayAtt = d.myAttendanceToday;
+    const monthly = d.myMonthlySummary || {};
+    const recent = d.myRecentAttendance || [];
+
+    return (
+      <div className="page-stack">
+        <section className="hero-frame">
+          <div className="hero-bg-layer hero-bg-sage" style={{ opacity: 1 }} />
+          <div className="hero-grain" aria-hidden="true" />
+          <div className="hero-body">
+            <h2 className="hero-headline">
+              <span>Welcome, {emp ? emp.name : 'Employee'}</span>
+            </h2>
+            <div className="hero-sub-row">
+              <div className="hero-actions">
+                <button
+                  className="btn-outline-ink"
+                  onClick={() => onNavigate('face-attendance')}
+                >
+                  Open Face Attendance
+                </button>
+                <button
+                  className="btn-outline-ink"
+                  onClick={() => onNavigate('monthly-reports')}
+                >
+                  View Monthly Report
+                </button>
+              </div>
+              <p className="hero-caption">
+                {emp
+                  ? `${emp.employee_code} · ${emp.department || 'Operations'} · ${emp.role || 'Staff'}`
+                  : 'Employee self-service attendance portal'}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <div className="kpi-grid">
+          <div className="kpi-card" onClick={() => onNavigate('face-attendance')}>
+            <span className="kpi-label">Today’s Status</span>
+            <strong className="kpi-value">{todayAtt?.status || 'Not Checked In'}</strong>
+            <span className="kpi-sub">
+              {todayAtt?.check_in
+                ? `In ${todayAtt.check_in}${todayAtt.check_out ? ` · Out ${todayAtt.check_out}` : ''}`
+                : 'Use Face Attendance to check in'}
+            </span>
+          </div>
+
+          <div className="kpi-card">
+            <span className="kpi-label">Face Biometric</span>
+            <strong className="kpi-value">
+              {emp?.face_registered ? 'Registered' : 'Pending'}
+            </strong>
+            <span className="kpi-sub">
+              {emp?.face_registered
+                ? 'Ready for touchless check-in'
+                : 'Ask Admin to register your face'}
+            </span>
+          </div>
+
+          <div className="kpi-card" onClick={() => onNavigate('monthly-reports')}>
+            <span className="kpi-label">Month Attendance %</span>
+            <strong className="kpi-value">{monthly.attendancePercentage ?? 0}%</strong>
+            <span className="kpi-sub">
+              {monthly.presentDays ?? 0} Present · {monthly.lateArrivals ?? 0} Late
+            </span>
+          </div>
+
+          <div className="kpi-card" onClick={() => onNavigate('monthly-reports')}>
+            <span className="kpi-label">Working Days</span>
+            <strong className="kpi-value">{monthly.totalWorkingDays ?? 0}</strong>
+            <span className="kpi-sub">Excludes holidays & weekly off</span>
+          </div>
+        </div>
+
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2>My Recent Attendance</h2>
+              <p className="muted">Latest check-in & check-out history</p>
+            </div>
+            <button
+              className="btn btn-link"
+              onClick={() => onNavigate('monthly-reports')}
+            >
+              Full Monthly Report
+            </button>
+          </div>
+          {recent.length ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Status</th>
+                    <th>Check-In</th>
+                    <th>Check-Out</th>
+                    <th>Duration</th>
+                    <th>Method</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recent.map((rec) => (
+                    <tr key={rec.id}>
+                      <td className="mono">{rec.date}</td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            rec.status === 'Present'
+                              ? 'badge-ok'
+                              : rec.status === 'Late'
+                                ? 'badge-warning'
+                                : 'badge-danger'
+                          }`}
+                        >
+                          {rec.status}
+                        </span>
+                      </td>
+                      <td className="mono">{rec.check_in || '—'}</td>
+                      <td className="mono">{rec.check_out || '—'}</td>
+                      <td className="mono">
+                        {rec.working_minutes ? `${rec.working_minutes} min` : '—'}
+                      </td>
+                      <td>
+                        <span className="badge badge-neutral">
+                          {rec.verification_method || 'manual'}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="state-box">No attendance records found this month yet.</div>
+          )}
+        </section>
+      </div>
+    );
+  }
+
   const activeMode = HERO_MODES[modeIdx];
   const stockByCategory = d.stockByCategory || [];
   const transactionsByDay = (d.transactionsByDay || []).map((row) => ({
