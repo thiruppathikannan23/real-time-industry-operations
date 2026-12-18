@@ -136,24 +136,6 @@ function requireAdmin(req, res, next) {
   });
 }
 
-// Face biometric helpers (descriptors never exposed in public responses)
-function validateDescriptor(desc) {
-  return (
-    Array.isArray(desc) &&
-    desc.length === 128 &&
-    desc.every((v) => typeof v === 'number' && Number.isFinite(v))
-  );
-}
-
-function euclideanDistance(a, b) {
-  let sum = 0;
-  for (let i = 0; i < 128; i += 1) {
-    const diff = a[i] - b[i];
-    sum += diff * diff;
-  }
-  return Math.sqrt(sum);
-}
-
 function sanitizeEmployee(row) {
   if (!row) return null;
   return {
@@ -162,9 +144,6 @@ function sanitizeEmployee(row) {
     name: row.name,
     department: row.department,
     role: row.role,
-    face_registered: Boolean(row.face_registered),
-    face_registered_at: row.face_registered_at || null,
-    face_registered_by: row.face_registered_by || null,
     created_at: row.created_at,
     today_status: row.today_status || null,
     today_check_in: row.today_check_in || null,
@@ -173,75 +152,505 @@ function sanitizeEmployee(row) {
   };
 }
 
-function findBestFaceMatch(descriptor, targetEmployeeId = null) {
-  const threshold = Number(getSetting('face_match_threshold', '0.52')) || 0.52;
-  const rows = targetEmployeeId
-    ? db
-        .prepare(
-          'SELECT id, employee_code, name, department, role, face_registered, face_descriptor, face_registered_at, face_registered_by, created_at FROM employees WHERE id = ? AND face_registered = 1 AND face_descriptor IS NOT NULL'
-        )
-        .all(targetEmployeeId)
-    : db
-        .prepare(
-          'SELECT id, employee_code, name, department, role, face_registered, face_descriptor, face_registered_at, face_registered_by, created_at FROM employees WHERE face_registered = 1 AND face_descriptor IS NOT NULL'
-        )
-        .all();
+// ==========================================
+// SMART STOCK GUARDIAN PREDICTIVE ENGINE
+// ==========================================
 
-  if (rows.length === 0) {
-    return {
-      matched: false,
-      employee: null,
-      distance: null,
-      confidence: 0,
-      threshold,
-      reason: 'No registered face templates found',
-    };
-  }
+function addDaysISO(dateStr, days) {
+  const dt = new Date(`${dateStr}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
 
-  let bestRow = null;
-  let bestDist = Infinity;
+function daysBetweenISO(startStr, endStr) {
+  const a = new Date(startStr.length === 10 ? `${startStr}T00:00:00Z` : startStr.replace(' ', 'T') + (startStr.includes('Z') ? '' : 'Z'));
+  const b = new Date(endStr.length === 10 ? `${endStr}T00:00:00Z` : endStr.replace(' ', 'T') + (endStr.includes('Z') ? '' : 'Z'));
+  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return 0;
+  return Math.max(0, Math.floor((b.getTime() - a.getTime()) / 86400000));
+}
 
-  for (const row of rows) {
-    try {
-      const stored = JSON.parse(row.face_descriptor);
-      if (!validateDescriptor(stored)) continue;
-      const dist = euclideanDistance(descriptor, stored);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestRow = row;
-      }
-    } catch {
-      // ignore corrupted descriptor
+function computeInventoryIntelligence(overrideDeadDays = null) {
+  const deadStockDays =
+    overrideDeadDays !== null
+      ? Number(overrideDeadDays)
+      : Number(getSetting('dead_stock_days', '30')) || 30;
+  const abnormalMultiplier =
+    Number(getSetting('abnormal_usage_multiplier', '2.0')) || 2.0;
+  const defaultLeadTime =
+    Number(getSetting('default_lead_time_days', '5')) || 5;
+
+  const today = new Date().toISOString().slice(0, 10);
+  const nowIso = new Date().toISOString();
+  const window30Start = addDaysISO(today, -29);
+  const recent3Start = addDaysISO(today, -2);
+
+  const products = db.prepare('SELECT * FROM products ORDER BY id ASC').all();
+  const allOutTx = db
+    .prepare(
+      `SELECT id, product_id, quantity, note, created_at
+       FROM stock_transactions
+       WHERE type = 'OUT'
+       ORDER BY created_at DESC, id DESC`
+    )
+    .all();
+
+  const items = products.map((p) => {
+    const productOuts = allOutTx.filter((t) => t.product_id === p.id);
+    const outs30 = productOuts.filter((t) => t.created_at.slice(0, 10) >= window30Start);
+    const outsRecent3 = productOuts.filter((t) => t.created_at.slice(0, 10) >= recent3Start);
+    const outsBaselineOlder = outs30.filter((t) => t.created_at.slice(0, 10) < recent3Start);
+
+    const totalOut30 = outs30.reduce((s, t) => s + Number(t.quantity || 0), 0);
+    const recent3Total = outsRecent3.reduce((s, t) => s + Number(t.quantity || 0), 0);
+
+    let windowDays = 1;
+    if (outs30.length > 0) {
+      const earliest30 = outs30[outs30.length - 1].created_at.slice(0, 10);
+      windowDays = Math.max(1, daysBetweenISO(earliest30, today) + 1);
     }
-  }
 
-  if (!bestRow || !Number.isFinite(bestDist)) {
+    let usageSource = 'INSUFFICIENT_DATA';
+    let avgDailyUsage = 0;
+    let calculationNote = 'No historical OUT transactions or configured estimate available.';
+
+    if (outs30.length > 0) {
+      usageSource = 'ACTUAL_TRANSACTIONS';
+      avgDailyUsage = Number((totalOut30 / windowDays).toFixed(2));
+      calculationNote = `Actual: ${totalOut30} units dispatched across ${outs30.length} OUT tx over ${windowDays} day(s) = ${avgDailyUsage}/day.`;
+    } else if (Number(p.estimated_daily_usage) > 0) {
+      usageSource = 'CONFIGURED_ESTIMATE';
+      avgDailyUsage = Number(Number(p.estimated_daily_usage).toFixed(2));
+      calculationNote = `Configured estimate: ${avgDailyUsage} units/day (0 actual OUT transactions in last 30 days).`;
+    }
+
+    const leadTimeDays = Number(p.lead_time_days) > 0 ? Number(p.lead_time_days) : defaultLeadTime;
+    const safetyStock =
+      p.safety_stock !== null && p.safety_stock !== undefined
+        ? Number(p.safety_stock)
+        : avgDailyUsage > 0
+          ? Math.ceil(avgDailyUsage * 2)
+          : Math.max(1, Math.ceil(p.reorder_threshold * 0.5));
+
+    const daysUntilStockOut =
+      avgDailyUsage > 0 ? Number((p.quantity / avgDailyUsage).toFixed(1)) : null;
+    const estimatedStockOutDate =
+      daysUntilStockOut !== null
+        ? addDaysISO(today, Math.floor(p.quantity / avgDailyUsage))
+        : null;
+
+    const reorderPoint = Math.max(
+      p.reorder_threshold,
+      Math.ceil(avgDailyUsage * leadTimeDays + safetyStock)
+    );
+
+    const suggestedReorderQty =
+      avgDailyUsage > 0
+        ? Math.max(0, Math.ceil(avgDailyUsage * (leadTimeDays + 14) + safetyStock - p.quantity))
+        : Math.max(0, p.reorder_threshold * 2 - p.quantity);
+
+    let whenToReorder = 'Monitor (insufficient usage data)';
+    let reorderDate = null;
+    if (p.quantity <= reorderPoint) {
+      whenToReorder = 'Reorder immediately';
+      reorderDate = today;
+    } else if (avgDailyUsage > 0) {
+      const daysToReorder = Math.max(
+        0,
+        Math.floor((p.quantity - reorderPoint) / avgDailyUsage)
+      );
+      reorderDate = addDaysISO(today, daysToReorder);
+      whenToReorder = `In ${daysToReorder} day(s) (${reorderDate})`;
+    }
+
+    let urgency = 'LOW';
+    if (
+      p.quantity === 0 ||
+      (daysUntilStockOut !== null && daysUntilStockOut <= leadTimeDays)
+    ) {
+      urgency = 'CRITICAL';
+    } else if (
+      p.quantity <= p.reorder_threshold ||
+      (daysUntilStockOut !== null && daysUntilStockOut <= leadTimeDays * 2)
+    ) {
+      urgency = 'HIGH';
+    } else if (p.quantity <= reorderPoint) {
+      urgency = 'MEDIUM';
+    }
+
+    const lastOut = productOuts[0] || null;
+    const daysSinceLastOut = lastOut
+      ? daysBetweenISO(lastOut.created_at, nowIso)
+      : daysBetweenISO(p.created_at, nowIso);
+    const isDeadStock =
+      p.quantity > 0 && (!lastOut || daysSinceLastOut >= deadStockDays);
+
+    // Abnormal usage detection: compare recent 3 days vs historical baseline (or large single-batch spike)
+    const recentDailyRate = Number((recent3Total / 3).toFixed(2));
+    let baselineAvg = avgDailyUsage;
+    if (outsBaselineOlder.length > 0) {
+      const olderTotal = outsBaselineOlder.reduce((s, t) => s + Number(t.quantity || 0), 0);
+      const olderSpan = Math.max(1, windowDays - 3);
+      baselineAvg = olderTotal / olderSpan;
+    }
+
+    let isAbnormalUsage = false;
+    let abnormalReason = null;
+    if (
+      outs30.length >= 2 &&
+      baselineAvg > 0 &&
+      recentDailyRate >= baselineAvg * abnormalMultiplier
+    ) {
+      isAbnormalUsage = true;
+      abnormalReason = `Recent 3-day consumption (${recentDailyRate}/day) is ${(
+        recentDailyRate / baselineAvg
+      ).toFixed(1)}× above historical baseline (${baselineAvg.toFixed(2)}/day).`;
+    } else if (outsRecent3.length > 0) {
+      const latestSpike = outsRecent3[0];
+      const priorBalance = p.quantity + Number(latestSpike.quantity);
+      if (priorBalance > 0 && Number(latestSpike.quantity) / priorBalance >= 0.5) {
+        isAbnormalUsage = true;
+        abnormalReason = `High single-transaction burst: ${latestSpike.quantity} units dispatched (${Math.round(
+          (Number(latestSpike.quantity) / priorBalance) * 100
+        )}% of available stock).`;
+      }
+    }
+
     return {
-      matched: false,
-      employee: null,
-      distance: null,
-      confidence: 0,
-      threshold,
-      reason: 'No valid face template matched',
+      product_id: p.id,
+      sku: p.sku,
+      name: p.name,
+      category: p.category || 'General',
+      unit_price: p.unit_price,
+      currentStock: p.quantity,
+      reorderThreshold: p.reorder_threshold,
+      leadTimeDays,
+      safetyStock,
+      estimatedDailyUsageConfig: p.estimated_daily_usage,
+      usageSource,
+      lowSampleConfidence: outs30.length === 1,
+      outTransactions30d: outs30.length,
+      totalOut30d: totalOut30,
+      avgDailyUsage,
+      recentDailyRate,
+      daysUntilStockOut,
+      estimatedStockOutDate,
+      reorderPoint,
+      suggestedReorderQty,
+      whenToReorder,
+      reorderDate,
+      urgency,
+      lastOutAt: lastOut ? lastOut.created_at : null,
+      daysSinceLastOut,
+      neverMoved: !lastOut,
+      isDeadStock,
+      isAbnormalUsage,
+      abnormalReason,
+      calculationNote,
+      atRisk: urgency === 'CRITICAL' || urgency === 'HIGH',
     };
-  }
+  });
 
-  const matched = bestDist <= threshold;
-  const confidence = Math.max(
-    0,
-    Math.min(1, Number((1 - bestDist).toFixed(4)))
-  );
+  const urgencyRank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+  const actionList = [...items]
+    .filter((i) => i.urgency !== 'LOW' || i.isDeadStock || i.isAbnormalUsage)
+    .sort((a, b) => {
+      const diff = urgencyRank[a.urgency] - urgencyRank[b.urgency];
+      if (diff !== 0) return diff;
+      if (a.isAbnormalUsage !== b.isAbnormalUsage) return a.isAbnormalUsage ? -1 : 1;
+      return (a.daysUntilStockOut ?? 9999) - (b.daysUntilStockOut ?? 9999);
+    });
 
   return {
-    matched,
-    employee: matched ? sanitizeEmployee(bestRow) : null,
-    distance: Number(bestDist.toFixed(4)),
-    confidence,
-    threshold,
-    reason: matched
-      ? 'Face matched'
-      : `Match confidence below threshold (distance ${bestDist.toFixed(3)} > ${threshold})`,
+    generatedAt: nowIso,
+    config: {
+      deadStockDays,
+      abnormalMultiplier,
+      defaultLeadTimeDays: defaultLeadTime,
+    },
+    summary: {
+      atRiskCount: items.filter((i) => i.atRisk).length,
+      predictedStockOutsSoon: items.filter(
+        (i) => i.daysUntilStockOut !== null && i.daysUntilStockOut <= 14
+      ).length,
+      reorderCount: items.filter((i) => i.currentStock <= i.reorderPoint).length,
+      deadStockCount: items.filter((i) => i.isDeadStock).length,
+      abnormalUsageCount: items.filter((i) => i.isAbnormalUsage).length,
+    },
+    products: items,
+    actionList,
   };
+}
+
+// ==========================================
+// EXTERNAL BIOMETRIC MACHINE INGESTION ENGINE
+// ==========================================
+
+function parseBiometricTimestamp(rawTs) {
+  if (typeof rawTs !== 'string' || !rawTs.trim()) return null;
+  const s = rawTs.trim();
+  const isoMatch = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+  if (isoMatch) {
+    return { date: isoMatch[1], time: isoMatch[2], normalized: `${isoMatch[1]} ${isoMatch[2]}` };
+  }
+  const dt = new Date(s);
+  if (Number.isNaN(dt.getTime())) return null;
+  const date = dt.toISOString().slice(0, 10);
+  const time = dt.toTimeString().slice(0, 5);
+  return { date, time, normalized: `${date} ${time}` };
+}
+
+function normalizeDeviceEventType(rawType) {
+  if (!rawType) return 'SCAN';
+  const up = String(rawType).trim().toUpperCase();
+  if (['CHECK_IN', 'IN', 'CLOCK_IN', 'ENTRY'].includes(up)) return 'CHECK_IN';
+  if (['CHECK_OUT', 'OUT', 'CLOCK_OUT', 'EXIT'].includes(up)) return 'CHECK_OUT';
+  return 'SCAN';
+}
+
+function ingestBiometricEvent(payload, options = {}) {
+  const source = options.source || 'machine_api';
+  const isDemo = options.isDemo ? 1 : 0;
+
+  const deviceId = typeof payload.device_id === 'string' ? payload.device_id.trim() : '';
+  const empCodeRaw =
+    typeof payload.employee_code === 'string'
+      ? payload.employee_code.trim()
+      : typeof payload.employee_id === 'string'
+        ? payload.employee_id.trim()
+        : '';
+  const empIdNum = Number.isInteger(Number(payload.employee_id)) && Number(payload.employee_id) > 0
+    ? Number(payload.employee_id)
+    : null;
+  const externalEventId =
+    typeof payload.event_id === 'string' && payload.event_id.trim()
+      ? payload.event_id.trim()
+      : typeof payload.external_event_id === 'string' && payload.external_event_id.trim()
+        ? payload.external_event_id.trim()
+        : null;
+  const eventType = normalizeDeviceEventType(payload.event_type);
+  const parsedTs = parseBiometricTimestamp(
+    payload.event_timestamp || payload.timestamp
+  );
+
+  const device = deviceId
+    ? db.prepare('SELECT * FROM biometric_devices WHERE device_id = ?').get(deviceId)
+    : null;
+
+  if (!device) {
+    const msg = `Unknown or unregistered biometric device_id: "${deviceId || 'missing'}"`;
+    db.prepare(
+      `INSERT INTO biometric_events (
+         external_event_id, device_id, employee_code, event_timestamp, event_type,
+         resolved_action, source, is_demo, status, error_message, raw_payload
+       ) VALUES (?, ?, ?, ?, ?, 'FAILED', ?, ?, 'FAILED', ?, ?)`
+    ).run(
+      externalEventId,
+      deviceId || 'UNKNOWN',
+      empCodeRaw || String(empIdNum || 'UNKNOWN'),
+      payload.event_timestamp || new Date().toISOString(),
+      eventType,
+      source,
+      isDemo,
+      msg,
+      JSON.stringify(payload)
+    );
+    throw httpError(400, msg);
+  }
+
+  if (!parsedTs) {
+    const msg = 'Invalid or missing event_timestamp (expected ISO or YYYY-MM-DD HH:MM)';
+    db.prepare('UPDATE biometric_devices SET last_error = ? WHERE id = ?').run(msg, device.id);
+    db.prepare(
+      `INSERT INTO biometric_events (
+         external_event_id, device_id, employee_code, event_timestamp, event_type,
+         resolved_action, source, is_demo, status, error_message, raw_payload
+       ) VALUES (?, ?, ?, ?, ?, 'FAILED', ?, ?, 'FAILED', ?, ?)`
+    ).run(
+      externalEventId,
+      device.device_id,
+      empCodeRaw || String(empIdNum || 'UNKNOWN'),
+      String(payload.event_timestamp || ''),
+      eventType,
+      source,
+      isDemo,
+      msg,
+      JSON.stringify(payload)
+    );
+    throw httpError(400, msg);
+  }
+
+  const employee = empIdNum
+    ? db.prepare('SELECT * FROM employees WHERE id = ?').get(empIdNum)
+    : empCodeRaw
+      ? db
+          .prepare('SELECT * FROM employees WHERE LOWER(employee_code) = LOWER(?)')
+          .get(empCodeRaw)
+      : null;
+
+  if (!employee) {
+    const msg = `Employee not found for identifier "${empCodeRaw || empIdNum || 'missing'}"`;
+    db.prepare('UPDATE biometric_devices SET last_error = ? WHERE id = ?').run(msg, device.id);
+    db.prepare(
+      `INSERT INTO biometric_events (
+         external_event_id, device_id, employee_code, event_timestamp, event_type,
+         resolved_action, source, is_demo, status, error_message, raw_payload
+       ) VALUES (?, ?, ?, ?, ?, 'FAILED', ?, ?, 'FAILED', ?, ?)`
+    ).run(
+      externalEventId,
+      device.device_id,
+      empCodeRaw || String(empIdNum || 'UNKNOWN'),
+      parsedTs.normalized,
+      eventType,
+      source,
+      isDemo,
+      msg,
+      JSON.stringify(payload)
+    );
+    throw httpError(404, msg);
+  }
+
+  // Deduplication by unique external_event_id or composite dedup_key
+  const dedupKey = `${device.device_id}|${employee.employee_code}|${parsedTs.normalized}|${eventType}`;
+  if (externalEventId) {
+    const dupById = db
+      .prepare('SELECT id FROM biometric_events WHERE external_event_id = ?')
+      .get(externalEventId);
+    if (dupById) {
+      throw httpError(409, `Duplicate event ignored (event_id: ${externalEventId})`);
+    }
+  }
+  const dupByKey = db
+    .prepare('SELECT id FROM biometric_events WHERE dedup_key = ?')
+    .get(dedupKey);
+  if (dupByKey) {
+    throw httpError(
+      409,
+      `Duplicate biometric event ignored for ${employee.employee_code} at ${parsedTs.normalized}`
+    );
+  }
+
+  const processTx = db.transaction(() => {
+    const existing = db
+      .prepare('SELECT * FROM attendance WHERE employee_id = ? AND date = ?')
+      .get(employee.id, parsedTs.date);
+
+    let resolvedAction = eventType;
+    if (eventType === 'SCAN') {
+      if (!existing || !existing.check_in) {
+        resolvedAction = 'CHECK_IN';
+      } else {
+        const inMins = toMinutes(existing.check_in);
+        const scanMins = toMinutes(parsedTs.time);
+        if (inMins !== null && scanMins !== null && Math.abs(scanMins - inMins) <= 2) {
+          throw httpError(
+            409,
+            `Duplicate rapid gate scan ignored within 2 minutes of check-in (${existing.check_in})`
+          );
+        }
+        resolvedAction = 'CHECK_OUT';
+      }
+    }
+
+    const methodTag = isDemo ? 'demo_terminal' : source;
+    const allowedTime = getSetting('allowed_check_in_time', '09:15');
+
+    if (resolvedAction === 'CHECK_IN') {
+      if (existing && existing.check_in) {
+        throw httpError(
+          400,
+          `${employee.name} is already checked in on ${parsedTs.date} at ${existing.check_in}`
+        );
+      }
+      const attStatus = parsedTs.time > allowedTime ? 'Late' : 'Present';
+      db.prepare(
+        `INSERT INTO attendance (
+           employee_id, date, status, check_in, verification_method, updated_at
+         ) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(employee_id, date) DO UPDATE SET
+           status = excluded.status,
+           check_in = excluded.check_in,
+           verification_method = excluded.verification_method,
+           updated_at = CURRENT_TIMESTAMP`
+      ).run(employee.id, parsedTs.date, attStatus, parsedTs.time, methodTag);
+    } else if (resolvedAction === 'CHECK_OUT') {
+      if (!existing || !existing.check_in) {
+        throw httpError(
+          400,
+          `Cannot check out ${employee.name} on ${parsedTs.date} before check-in`
+        );
+      }
+      if (existing.check_out && eventType === 'CHECK_OUT') {
+        throw httpError(
+          400,
+          `${employee.name} already checked out on ${parsedTs.date} at ${existing.check_out}`
+        );
+      }
+      const workingMinutes = computeWorkingMinutes(existing.check_in, parsedTs.time);
+      db.prepare(
+        `UPDATE attendance
+         SET check_out = ?, working_minutes = ?, verification_method = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(parsedTs.time, workingMinutes, methodTag, existing.id);
+    }
+
+    const evtInfo = db
+      .prepare(
+        `INSERT INTO biometric_events (
+           external_event_id, dedup_key, device_id, employee_id, employee_code,
+           event_timestamp, event_type, resolved_action, source, is_demo, status, raw_payload
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROCESSED', ?)`
+      )
+      .run(
+        externalEventId,
+        dedupKey,
+        device.device_id,
+        employee.id,
+        employee.employee_code,
+        parsedTs.normalized,
+        eventType,
+        resolvedAction,
+        source,
+        isDemo,
+        JSON.stringify(payload)
+      );
+
+    db.prepare(
+      `UPDATE biometric_devices
+       SET last_sync_at = CURRENT_TIMESTAMP,
+           last_event_at = CURRENT_TIMESTAMP,
+           last_error = NULL
+       WHERE id = ?`
+    ).run(device.id);
+
+    const attendance = db
+      .prepare(
+        `SELECT a.*, e.name AS employee_name, e.employee_code, e.department, e.role
+         FROM attendance a
+         JOIN employees e ON a.employee_id = e.id
+         WHERE a.employee_id = ? AND a.date = ?`
+      )
+      .get(employee.id, parsedTs.date);
+
+    const eventRow = db
+      .prepare('SELECT * FROM biometric_events WHERE id = ?')
+      .get(evtInfo.lastInsertRowid);
+
+    logActivity(
+      isDemo ? 'Biometric (Demo)' : 'Biometric Machine',
+      resolvedAction,
+      `${isDemo ? '[DEMO] ' : ''}${employee.name} (${employee.employee_code}) ${resolvedAction} via ${device.device_id} at ${parsedTs.normalized}`
+    );
+
+    return {
+      event: eventRow,
+      attendance,
+      employee: sanitizeEmployee(employee),
+      resolvedAction,
+      isDemo: Boolean(isDemo),
+    };
+  });
+
+  return processTx();
 }
 
 // Inventory helpers
@@ -749,12 +1158,60 @@ app.put('/api/products/:id', requireAdmin, (req, res) => {
         .json({ error: 'reorder_threshold must be a non-negative integer' });
     }
 
+    const leadTimeDays =
+      body.lead_time_days !== undefined
+        ? Number(body.lead_time_days)
+        : existing.lead_time_days || 5;
+    if (!Number.isInteger(leadTimeDays) || leadTimeDays < 1) {
+      return res
+        .status(400)
+        .json({ error: 'lead_time_days must be a positive integer' });
+    }
+
+    const safetyStock =
+      body.safety_stock !== undefined
+        ? body.safety_stock === null || body.safety_stock === ''
+          ? null
+          : Number(body.safety_stock)
+        : existing.safety_stock;
+    if (safetyStock !== null && (!Number.isInteger(safetyStock) || safetyStock < 0)) {
+      return res
+        .status(400)
+        .json({ error: 'safety_stock must be a non-negative integer' });
+    }
+
+    const estimatedDailyUsage =
+      body.estimated_daily_usage !== undefined
+        ? body.estimated_daily_usage === null || body.estimated_daily_usage === ''
+          ? null
+          : Number(body.estimated_daily_usage)
+        : existing.estimated_daily_usage;
+    if (
+      estimatedDailyUsage !== null &&
+      (!Number.isFinite(estimatedDailyUsage) || estimatedDailyUsage < 0)
+    ) {
+      return res
+        .status(400)
+        .json({ error: 'estimated_daily_usage must be a non-negative number' });
+    }
+
     const updateProduct = db.transaction(() => {
       db.prepare(
         `UPDATE products
-         SET name = ?, category = ?, unit_price = ?, reorder_threshold = ?, updated_at = CURRENT_TIMESTAMP
+         SET name = ?, category = ?, unit_price = ?, reorder_threshold = ?,
+             lead_time_days = ?, safety_stock = ?, estimated_daily_usage = ?,
+             updated_at = CURRENT_TIMESTAMP
          WHERE id = ?`
-      ).run(name, category, unitPrice, reorderThreshold, id);
+      ).run(
+        name,
+        category,
+        unitPrice,
+        reorderThreshold,
+        leadTimeDays,
+        safetyStock,
+        estimatedDailyUsage,
+        id
+      );
 
       logActivity('Inventory', 'PRODUCT_UPDATED', `Updated product ${name} (#${id})`);
       checkLowStock(id);
@@ -763,6 +1220,19 @@ app.put('/api/products/:id', requireAdmin, (req, res) => {
     });
 
     res.json(formatProduct(updateProduct()));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Smart Stock Guardian — Predictive Inventory Intelligence
+app.get('/api/inventory/intelligence', requireAdmin, (req, res) => {
+  try {
+    const deadDays = req.query.dead_days ? Number(req.query.dead_days) : null;
+    if (deadDays !== null && (!Number.isInteger(deadDays) || deadDays < 1)) {
+      return res.status(400).json({ error: 'dead_days must be a positive integer' });
+    }
+    res.json(computeInventoryIntelligence(deadDays));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1160,84 +1630,390 @@ app.delete('/api/employees/:id', requireAdmin, (req, res) => {
   }
 });
 
-// Face registration (Admin only; never returns raw descriptor)
-app.post('/api/face/register', requireAdmin, (req, res) => {
+// ==========================================
+// EXTERNAL FACE BIOMETRIC MACHINE INTEGRATION
+// ==========================================
+
+app.get('/api/biometric/devices', requireAuth, (req, res) => {
+  try {
+    const rows = db
+      .prepare('SELECT * FROM biometric_devices ORDER BY id ASC')
+      .all();
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/biometric/devices', requireAdmin, (req, res) => {
   try {
     const body = req.body || {};
-    const employeeId = parseId(body.employee_id);
-    if (!employeeId) {
-      return res.status(400).json({ error: 'Valid employee_id is required' });
+    const deviceId = typeof body.device_id === 'string' ? body.device_id.trim() : '';
+    const deviceName =
+      typeof body.device_name === 'string' ? body.device_name.trim() : '';
+    if (!deviceId || !deviceName) {
+      return res
+        .status(400)
+        .json({ error: 'device_id and device_name are required' });
     }
 
-    if (!validateDescriptor(body.descriptor)) {
-      return res.status(400).json({
-        error: 'Valid 128-dimension face descriptor is required',
-      });
-    }
+    const location = typeof body.location === 'string' ? body.location.trim() : null;
+    const connectionMode =
+      typeof body.connection_mode === 'string' && body.connection_mode.trim()
+        ? body.connection_mode.trim()
+        : 'Webhook';
+    const apiEndpoint =
+      typeof body.api_endpoint === 'string' && body.api_endpoint.trim()
+        ? body.api_endpoint.trim()
+        : null;
+    const pairingRule =
+      ['first_in_last_out', 'explicit_only'].includes(body.pairing_rule)
+        ? body.pairing_rule
+        : 'first_in_last_out';
+    const connectionStatus =
+      typeof body.connection_status === 'string' && body.connection_status.trim()
+        ? body.connection_status.trim()
+        : apiEndpoint
+          ? 'Configured'
+          : 'Demo Mode';
 
-    const emp = db
-      .prepare('SELECT * FROM employees WHERE id = ?')
-      .get(employeeId);
-    if (!emp) return res.status(404).json({ error: 'Employee not found' });
+    const info = db
+      .prepare(
+        `INSERT INTO biometric_devices (
+           device_id, device_name, location, connection_mode, api_endpoint, pairing_rule, connection_status
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        deviceId,
+        deviceName,
+        location,
+        connectionMode,
+        apiEndpoint,
+        pairingRule,
+        connectionStatus
+      );
+
+    const created = db
+      .prepare('SELECT * FROM biometric_devices WHERE id = ?')
+      .get(info.lastInsertRowid);
+    logActivity(
+      'Biometric Machine',
+      'DEVICE_ADDED',
+      `Registered terminal ${deviceName} (${deviceId})`
+    );
+    res.status(201).json(created);
+  } catch (err) {
+    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(400).json({ error: 'device_id already exists' });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/biometric/devices/:id', requireAdmin, (req, res) => {
+  try {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid device ID' });
+
+    const existing = db
+      .prepare('SELECT * FROM biometric_devices WHERE id = ?')
+      .get(id);
+    if (!existing) return res.status(404).json({ error: 'Device not found' });
+
+    const body = req.body || {};
+    const deviceName =
+      body.device_name !== undefined && typeof body.device_name === 'string' && body.device_name.trim()
+        ? body.device_name.trim()
+        : existing.device_name;
+    const location =
+      body.location !== undefined
+        ? typeof body.location === 'string'
+          ? body.location.trim()
+          : null
+        : existing.location;
+    const connectionMode =
+      body.connection_mode !== undefined && typeof body.connection_mode === 'string'
+        ? body.connection_mode.trim()
+        : existing.connection_mode;
+    const apiEndpoint =
+      body.api_endpoint !== undefined
+        ? typeof body.api_endpoint === 'string' && body.api_endpoint.trim()
+          ? body.api_endpoint.trim()
+          : null
+        : existing.api_endpoint;
+    const pairingRule =
+      body.pairing_rule !== undefined &&
+      ['first_in_last_out', 'explicit_only'].includes(body.pairing_rule)
+        ? body.pairing_rule
+        : existing.pairing_rule;
+    const connectionStatus =
+      body.connection_status !== undefined && typeof body.connection_status === 'string'
+        ? body.connection_status.trim()
+        : existing.connection_status;
 
     db.prepare(
-      `UPDATE employees
-       SET face_registered = 1,
-           face_descriptor = ?,
-           face_registered_at = CURRENT_TIMESTAMP,
-           face_registered_by = ?
+      `UPDATE biometric_devices
+       SET device_name = ?, location = ?, connection_mode = ?, api_endpoint = ?,
+           pairing_rule = ?, connection_status = ?
        WHERE id = ?`
-    ).run(JSON.stringify(body.descriptor), req.user.name, employeeId);
-
-    const updated = db
-      .prepare(
-        'SELECT id, employee_code, name, department, role, face_registered, face_registered_at, face_registered_by, created_at FROM employees WHERE id = ?'
-      )
-      .get(employeeId);
-
-    logActivity(
-      'Face Attendance',
-      'FACE_REGISTERED',
-      `Registered face template for ${emp.name} (${emp.employee_code}) by ${req.user.name}`
+    ).run(
+      deviceName,
+      location,
+      connectionMode,
+      apiEndpoint,
+      pairingRule,
+      connectionStatus,
+      id
     );
 
-    res.json({
-      message: `Face registered for ${emp.name}`,
-      employee: sanitizeEmployee(updated),
-    });
+    const updated = db
+      .prepare('SELECT * FROM biometric_devices WHERE id = ?')
+      .get(id);
+    logActivity(
+      'Biometric Machine',
+      'DEVICE_UPDATED',
+      `Updated terminal ${updated.device_name} (${updated.device_id})`
+    );
+    res.json(updated);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Face recognition verification
-app.post('/api/face/verify', requireAuth, (req, res) => {
+// Scheduled/Manual Polling Sync (never invents fake hardware success)
+app.post('/api/biometric/devices/:id/sync', requireAdmin, async (req, res) => {
   try {
-    const body = req.body || {};
-    if (!validateDescriptor(body.descriptor)) {
-      return res.status(400).json({
-        error: 'Valid 128-dimension face descriptor is required',
-      });
+    const id = parseId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid device ID' });
+
+    const device = db
+      .prepare('SELECT * FROM biometric_devices WHERE id = ?')
+      .get(id);
+    if (!device) return res.status(404).json({ error: 'Device not found' });
+
+    if (!device.api_endpoint) {
+      const msg =
+        'No physical device API endpoint configured. In Demo Mode, use Event Simulator, Webhook/API ingestion, or CSV Import.';
+      db.prepare(
+        'UPDATE biometric_devices SET last_sync_at = CURRENT_TIMESTAMP, last_error = ? WHERE id = ?'
+      ).run(msg, device.id);
+      return res.status(400).json({ error: msg, deviceId: device.device_id });
     }
 
-    const scopedEmployeeId = body.employee_id
-      ? parseId(body.employee_id)
-      : req.user.role === 'employee' && req.user.employee_id
-        ? req.user.employee_id
-        : null;
-
-    const result = findBestFaceMatch(body.descriptor, scopedEmployeeId);
-    res.json(result);
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      const response = await fetch(device.api_endpoint, { signal: controller.signal });
+      clearTimeout(timeout);
+      if (!response.ok) {
+        throw new Error(`Device endpoint returned HTTP ${response.status}`);
+      }
+      const payload = await response.json();
+      const events = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload.events)
+          ? payload.events
+          : [];
+      let processed = 0;
+      let duplicates = 0;
+      let failed = 0;
+      for (const evt of events) {
+        try {
+          ingestBiometricEvent(
+            { ...evt, device_id: evt.device_id || device.device_id },
+            { source: 'scheduled_sync', isDemo: false }
+          );
+          processed += 1;
+        } catch (err) {
+          if (err.statusCode === 409) duplicates += 1;
+          else failed += 1;
+        }
+      }
+      db.prepare(
+        "UPDATE biometric_devices SET connection_status = 'Connected', last_sync_at = CURRENT_TIMESTAMP, last_error = NULL WHERE id = ?"
+      ).run(device.id);
+      res.json({ ok: true, processed, duplicates, failed });
+    } catch (err) {
+      const msg = `Hardware sync unreachable (${err.message})`;
+      db.prepare(
+        "UPDATE biometric_devices SET connection_status = 'Sync Error', last_sync_at = CURRENT_TIMESTAMP, last_error = ? WHERE id = ?"
+      ).run(msg, device.id);
+      logActivity('Biometric Machine', 'SYNC_FAILED', `${device.device_id}: ${msg}`);
+      res.status(502).json({ error: msg });
+    }
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Check-In (face-verified or admin manual fallback)
-app.post('/api/attendance/check-in', requireAuth, (req, res) => {
+// Machine API Ingestion (single event or { events: [...] } batch)
+app.post('/api/biometric/events', requireAuth, (req, res) => {
   try {
     const body = req.body || {};
-    const method = body.method === 'manual' ? 'manual' : 'face';
+    if (Array.isArray(body.events)) {
+      const results = [];
+      let processed = 0;
+      let duplicates = 0;
+      let failed = 0;
+      for (const evt of body.events) {
+        try {
+          const out = ingestBiometricEvent(evt, {
+            source: 'machine_api',
+            isDemo: Boolean(evt.is_demo),
+          });
+          processed += 1;
+          results.push({ ok: true, ...out });
+        } catch (err) {
+          if (err.statusCode === 409) duplicates += 1;
+          else failed += 1;
+          results.push({ ok: false, error: err.message, status: err.statusCode || 400 });
+        }
+      }
+      return res.json({ processed, duplicates, failed, results });
+    }
+
+    const result = ingestBiometricEvent(body, {
+      source: 'machine_api',
+      isDemo: Boolean(body.is_demo),
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+// Webhook endpoint for external terminal push notifications
+app.post('/api/biometric/webhook', (req, res) => {
+  try {
+    const body = req.body || {};
+    const result = ingestBiometricEvent(body, {
+      source: 'webhook',
+      isDemo: false,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+// CSV Import Fallback
+app.post('/api/biometric/import-csv', requireAdmin, (req, res) => {
+  try {
+    const csvText = typeof req.body?.csv === 'string' ? req.body.csv.trim() : '';
+    if (!csvText) {
+      return res.status(400).json({ error: 'CSV content is required' });
+    }
+
+    const lines = csvText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      return res.status(400).json({ error: 'CSV contains no rows' });
+    }
+
+    const firstLower = lines[0].toLowerCase();
+    const startIdx =
+      firstLower.includes('employee') || firstLower.includes('device') ? 1 : 0;
+
+    let processed = 0;
+    let duplicates = 0;
+    let failed = 0;
+    const results = [];
+
+    for (let i = startIdx; i < lines.length; i += 1) {
+      const cols = lines[i].split(',').map((c) => c.trim());
+      if (cols.length < 3) {
+        failed += 1;
+        results.push({ line: i + 1, ok: false, error: 'Expected at least 3 columns: employee_code,device_id,event_timestamp' });
+        continue;
+      }
+      const [employee_code, device_id, event_timestamp, event_type, event_id] = cols;
+      try {
+        const out = ingestBiometricEvent(
+          { employee_code, device_id, event_timestamp, event_type, event_id },
+          { source: 'csv_import', isDemo: false }
+        );
+        processed += 1;
+        results.push({ line: i + 1, ok: true, resolvedAction: out.resolvedAction, employee: out.employee.employee_code });
+      } catch (err) {
+        if (err.statusCode === 409) duplicates += 1;
+        else failed += 1;
+        results.push({ line: i + 1, ok: false, error: err.message });
+      }
+    }
+
+    res.json({ processed, duplicates, failed, results });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Clearly-labelled DEMO MODE simulator using the same ingestion service
+app.post('/api/biometric/demo/simulate', requireAdmin, (req, res) => {
+  try {
+    const body = req.body || {};
+    const result = ingestBiometricEvent(
+      {
+        employee_id: body.employee_id,
+        employee_code: body.employee_code,
+        device_id: body.device_id || 'TERM-GATE-01',
+        event_timestamp:
+          body.event_timestamp ||
+          `${new Date().toISOString().slice(0, 10)} ${nowTimeHHMM()}`,
+        event_type: body.event_type || 'SCAN',
+        event_id:
+          body.event_id ||
+          `DEMO-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      },
+      { source: 'demo_simulation', isDemo: true }
+    );
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+// Live incoming events & sync failure log
+app.get('/api/biometric/events', requireAuth, (req, res) => {
+  try {
+    const limit = Math.min(200, Number(req.query.limit) || 50);
+    const statusFilter = req.query.status;
+    let sql = `
+      SELECT be.*, e.name AS employee_name, e.department
+      FROM biometric_events be
+      LEFT JOIN employees e ON be.employee_id = e.id
+      WHERE 1=1
+    `;
+    const params = [];
+    if (req.user.role === 'employee' && req.user.employee_id) {
+      sql += ' AND be.employee_id = ?';
+      params.push(req.user.employee_id);
+    }
+    if (statusFilter) {
+      sql += ' AND be.status = ?';
+      params.push(statusFilter);
+    }
+    sql += ' ORDER BY be.id DESC LIMIT ?';
+    params.push(limit);
+
+    const rows = db.prepare(sql).all(...params);
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Manual Admin Fallback Check-In / Check-Out (no website webcam)
+app.post('/api/attendance/check-in', requireAdmin, (req, res) => {
+  try {
+    const body = req.body || {};
+    const empId = parseId(body.employee_id);
+    if (!empId) return res.status(400).json({ error: 'Valid employee_id is required' });
+
+    const empRow = db.prepare('SELECT * FROM employees WHERE id = ?').get(empId);
+    if (!empRow) return res.status(404).json({ error: 'Employee not found' });
+
     const targetDate =
       typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
         ? body.date
@@ -1247,70 +2023,13 @@ app.post('/api/attendance/check-in', requireAuth, (req, res) => {
         ? body.check_in
         : nowTimeHHMM();
 
-    let employee = null;
-    let confidence = null;
-
-    if (method === 'face') {
-      if (!validateDescriptor(body.descriptor)) {
-        return res.status(400).json({
-          error: 'Valid 128-dimension face descriptor is required for face check-in',
-        });
-      }
-      const match = findBestFaceMatch(
-        body.descriptor,
-        body.employee_id ? parseId(body.employee_id) : null
-      );
-      if (!match.matched || !match.employee) {
-        logActivity(
-          'Face Attendance',
-          'FACE_CHECKIN_FAILED',
-          `Face recognition failed during check-in (${match.reason})`
-        );
-        return res.status(401).json({
-          error: `Face recognition failed: ${match.reason}`,
-          matched: false,
-          distance: match.distance,
-          confidence: match.confidence,
-          threshold: match.threshold,
-        });
-      }
-      if (
-        req.user.role === 'employee' &&
-        req.user.employee_id &&
-        match.employee.id !== req.user.employee_id
-      ) {
-        return res.status(403).json({
-          error: 'Recognized face does not match your signed-in employee account',
-        });
-      }
-      employee = match.employee;
-      confidence = match.confidence;
-    } else {
-      if (req.user.role !== 'admin') {
-        return res
-          .status(403)
-          .json({ error: 'Only admins can use manual check-in fallback' });
-      }
-      const empId = parseId(body.employee_id);
-      if (!empId) {
-        return res.status(400).json({ error: 'Valid employee_id is required' });
-      }
-      const empRow = db
-        .prepare(
-          'SELECT id, employee_code, name, department, role, face_registered, face_registered_at, face_registered_by, created_at FROM employees WHERE id = ?'
-        )
-        .get(empId);
-      if (!empRow) return res.status(404).json({ error: 'Employee not found' });
-      employee = sanitizeEmployee(empRow);
-    }
-
     const existing = db
       .prepare('SELECT * FROM attendance WHERE employee_id = ? AND date = ?')
-      .get(employee.id, targetDate);
+      .get(empRow.id, targetDate);
 
     if (existing && existing.check_in) {
       return res.status(400).json({
-        error: `${employee.name} is already checked in on ${targetDate} at ${existing.check_in}`,
+        error: `${empRow.name} is already checked in on ${targetDate} at ${existing.check_in}`,
       });
     }
 
@@ -1318,15 +2037,14 @@ app.post('/api/attendance/check-in', requireAuth, (req, res) => {
     const status = checkInTime > allowedTime ? 'Late' : 'Present';
 
     db.prepare(
-      `INSERT INTO attendance (employee_id, date, status, check_in, verification_method, confidence, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `INSERT INTO attendance (employee_id, date, status, check_in, verification_method, updated_at)
+       VALUES (?, ?, ?, ?, 'manual', CURRENT_TIMESTAMP)
        ON CONFLICT(employee_id, date) DO UPDATE SET
          status = excluded.status,
          check_in = excluded.check_in,
-         verification_method = excluded.verification_method,
-         confidence = excluded.confidence,
+         verification_method = 'manual',
          updated_at = CURRENT_TIMESTAMP`
-    ).run(employee.id, targetDate, status, checkInTime, method, confidence);
+    ).run(empRow.id, targetDate, status, checkInTime);
 
     const record = db
       .prepare(
@@ -1335,31 +2053,34 @@ app.post('/api/attendance/check-in', requireAuth, (req, res) => {
          JOIN employees e ON a.employee_id = e.id
          WHERE a.employee_id = ? AND a.date = ?`
       )
-      .get(employee.id, targetDate);
+      .get(empRow.id, targetDate);
 
     logActivity(
-      'Face Attendance',
-      'CHECK_IN',
-      `${employee.name} (${employee.employee_code}) checked in at ${checkInTime} [${status}, ${method}]`
+      'Attendance',
+      'MANUAL_CHECK_IN',
+      `${empRow.name} (${empRow.employee_code}) manual check-in at ${checkInTime} [${status}]`
     );
 
     res.json({
-      message: `${employee.name} checked in (${status}) at ${checkInTime}`,
+      message: `${empRow.name} checked in (${status}) at ${checkInTime}`,
       attendance: record,
-      employee,
+      employee: sanitizeEmployee(empRow),
       status,
-      confidence,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Check-Out (face-verified or admin manual fallback)
-app.post('/api/attendance/check-out', requireAuth, (req, res) => {
+app.post('/api/attendance/check-out', requireAdmin, (req, res) => {
   try {
     const body = req.body || {};
-    const method = body.method === 'manual' ? 'manual' : 'face';
+    const empId = parseId(body.employee_id);
+    if (!empId) return res.status(400).json({ error: 'Valid employee_id is required' });
+
+    const empRow = db.prepare('SELECT * FROM employees WHERE id = ?').get(empId);
+    if (!empRow) return res.status(404).json({ error: 'Employee not found' });
+
     const targetDate =
       typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
         ? body.date
@@ -1369,81 +2090,22 @@ app.post('/api/attendance/check-out', requireAuth, (req, res) => {
         ? body.check_out
         : nowTimeHHMM();
 
-    let employee = null;
-    let confidence = null;
-
-    if (method === 'face') {
-      if (!validateDescriptor(body.descriptor)) {
-        return res.status(400).json({
-          error: 'Valid 128-dimension face descriptor is required for face check-out',
-        });
-      }
-      const match = findBestFaceMatch(
-        body.descriptor,
-        body.employee_id ? parseId(body.employee_id) : null
-      );
-      if (!match.matched || !match.employee) {
-        logActivity(
-          'Face Attendance',
-          'FACE_CHECKOUT_FAILED',
-          `Face recognition failed during check-out (${match.reason})`
-        );
-        return res.status(401).json({
-          error: `Face recognition failed: ${match.reason}`,
-          matched: false,
-          distance: match.distance,
-          confidence: match.confidence,
-          threshold: match.threshold,
-        });
-      }
-      if (
-        req.user.role === 'employee' &&
-        req.user.employee_id &&
-        match.employee.id !== req.user.employee_id
-      ) {
-        return res.status(403).json({
-          error: 'Recognized face does not match your signed-in employee account',
-        });
-      }
-      employee = match.employee;
-      confidence = match.confidence;
-    } else {
-      if (req.user.role !== 'admin') {
-        return res
-          .status(403)
-          .json({ error: 'Only admins can use manual check-out fallback' });
-      }
-      const empId = parseId(body.employee_id);
-      if (!empId) {
-        return res.status(400).json({ error: 'Valid employee_id is required' });
-      }
-      const empRow = db
-        .prepare(
-          'SELECT id, employee_code, name, department, role, face_registered, face_registered_at, face_registered_by, created_at FROM employees WHERE id = ?'
-        )
-        .get(empId);
-      if (!empRow) return res.status(404).json({ error: 'Employee not found' });
-      employee = sanitizeEmployee(empRow);
-    }
-
     const existing = db
       .prepare('SELECT * FROM attendance WHERE employee_id = ? AND date = ?')
-      .get(employee.id, targetDate);
+      .get(empRow.id, targetDate);
 
     if (!existing || !existing.check_in) {
       return res.status(400).json({
-        error: `${employee.name} has not checked in on ${targetDate}`,
+        error: `${empRow.name} has not checked in on ${targetDate}`,
       });
     }
-
     if (existing.check_out) {
       return res.status(400).json({
-        error: `${employee.name} already checked out on ${targetDate} at ${existing.check_out}`,
+        error: `${empRow.name} already checked out on ${targetDate} at ${existing.check_out}`,
       });
     }
 
     const workingMinutes = computeWorkingMinutes(existing.check_in, checkOutTime);
-
     db.prepare(
       `UPDATE attendance
        SET check_out = ?, working_minutes = ?, updated_at = CURRENT_TIMESTAMP
@@ -1460,17 +2122,16 @@ app.post('/api/attendance/check-out', requireAuth, (req, res) => {
       .get(existing.id);
 
     logActivity(
-      'Face Attendance',
-      'CHECK_OUT',
-      `${employee.name} (${employee.employee_code}) checked out at ${checkOutTime} (${workingMinutes} mins worked)`
+      'Attendance',
+      'MANUAL_CHECK_OUT',
+      `${empRow.name} (${empRow.employee_code}) manual check-out at ${checkOutTime} (${workingMinutes} mins)`
     );
 
     res.json({
-      message: `${employee.name} checked out at ${checkOutTime} (${workingMinutes} mins)`,
+      message: `${empRow.name} checked out at ${checkOutTime} (${workingMinutes} mins)`,
       attendance: record,
-      employee,
+      employee: sanitizeEmployee(empRow),
       working_minutes: workingMinutes,
-      confidence,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1846,8 +2507,10 @@ app.get('/api/settings', requireAuth, (req, res) => {
       .all();
     res.json({
       allowed_check_in_time: getSetting('allowed_check_in_time', '09:15'),
-      face_match_threshold: Number(getSetting('face_match_threshold', '0.52')),
       weekly_holidays: getWeeklyHolidays(),
+      dead_stock_days: Number(getSetting('dead_stock_days', '30')),
+      abnormal_usage_multiplier: Number(getSetting('abnormal_usage_multiplier', '2.0')),
+      default_lead_time_days: Number(getSetting('default_lead_time_days', '5')),
       holidays,
     });
   } catch (err) {
@@ -1873,14 +2536,34 @@ app.put('/api/settings', requireAdmin, (req, res) => {
       upsert.run('allowed_check_in_time', body.allowed_check_in_time);
     }
 
-    if (body.face_match_threshold !== undefined) {
-      const th = Number(body.face_match_threshold);
-      if (!Number.isFinite(th) || th < 0.25 || th > 0.85) {
+    if (body.dead_stock_days !== undefined) {
+      const ds = Number(body.dead_stock_days);
+      if (!Number.isInteger(ds) || ds < 1 || ds > 365) {
+        return res
+          .status(400)
+          .json({ error: 'dead_stock_days must be an integer between 1 and 365' });
+      }
+      upsert.run('dead_stock_days', String(ds));
+    }
+
+    if (body.abnormal_usage_multiplier !== undefined) {
+      const mult = Number(body.abnormal_usage_multiplier);
+      if (!Number.isFinite(mult) || mult < 1.2 || mult > 10) {
         return res.status(400).json({
-          error: 'face_match_threshold must be between 0.25 and 0.85',
+          error: 'abnormal_usage_multiplier must be between 1.2 and 10',
         });
       }
-      upsert.run('face_match_threshold', String(th));
+      upsert.run('abnormal_usage_multiplier', String(mult));
+    }
+
+    if (body.default_lead_time_days !== undefined) {
+      const lt = Number(body.default_lead_time_days);
+      if (!Number.isInteger(lt) || lt < 1 || lt > 90) {
+        return res.status(400).json({
+          error: 'default_lead_time_days must be between 1 and 90',
+        });
+      }
+      upsert.run('default_lead_time_days', String(lt));
     }
 
     if (body.weekly_holidays !== undefined) {
@@ -1898,13 +2581,15 @@ app.put('/api/settings', requireAdmin, (req, res) => {
     logActivity(
       'Settings',
       'SETTINGS_UPDATED',
-      `Updated attendance & recognition settings by ${req.user.name}`
+      `Updated operations settings by ${req.user.name}`
     );
 
     res.json({
       allowed_check_in_time: getSetting('allowed_check_in_time', '09:15'),
-      face_match_threshold: Number(getSetting('face_match_threshold', '0.52')),
       weekly_holidays: getWeeklyHolidays(),
+      dead_stock_days: Number(getSetting('dead_stock_days', '30')),
+      abnormal_usage_multiplier: Number(getSetting('abnormal_usage_multiplier', '2.0')),
+      default_lead_time_days: Number(getSetting('default_lead_time_days', '5')),
       holidays: db.prepare('SELECT * FROM holidays ORDER BY date ASC').all(),
     });
   } catch (err) {

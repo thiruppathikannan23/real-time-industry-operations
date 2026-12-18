@@ -181,15 +181,11 @@ export default function Dashboard({ onNavigate, onNotify, onRefreshAlerts }) {
             </span>
           </div>
 
-          <div className="kpi-card">
-            <span className="kpi-label">Face Biometric</span>
-            <strong className="kpi-value">
-              {emp?.face_registered ? 'Registered' : 'Pending'}
-            </strong>
+          <div className="kpi-card" onClick={() => onNavigate('face-attendance')}>
+            <span className="kpi-label">Attendance Source</span>
+            <strong className="kpi-value">Biometric Terminal</strong>
             <span className="kpi-sub">
-              {emp?.face_registered
-                ? 'Ready for touchless check-in'
-                : 'Ask Admin to register your face'}
+              Synced from external gate hardware / demo
             </span>
           </div>
 

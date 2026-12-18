@@ -76,8 +76,8 @@ export default function Login({ onLoginSuccess }) {
             Real-Time Industry Operations Management System
           </h1>
           <p className="login-hero-sub">
-            Unified command center for warehouse inventory, automated low-stock alerts,
-            supply chain deliveries, CRM pipelines, and biometric face recognition attendance.
+            Unified command center for Smart Stock Guardian predictive inventory,
+            supply chain deliveries, CRM pipelines, and external face biometric terminal attendance.
           </p>
 
           <div className="login-feature-list">
@@ -91,8 +91,8 @@ export default function Login({ onLoginSuccess }) {
             <div className="login-feature-item">
               <span className="login-feature-badge">02</span>
               <div>
-                <strong>Live Biometric Face Attendance</strong>
-                <p>128-D neural face descriptor matching for touchless check-in & check-out.</p>
+                <strong>External Biometric Terminal Sync</strong>
+                <p>Hardware webhook, machine API, CSV fallback, and automated in/out pairing.</p>
               </div>
             </div>
             <div className="login-feature-item">

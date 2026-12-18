@@ -17,7 +17,9 @@ export default function Settings({ onNotify }) {
   const { data, loading, reload } = usePolling(loadSettings, 15000);
 
   const [draftTime, setDraftTime] = useState(null);
-  const [draftThreshold, setDraftThreshold] = useState(null);
+  const [draftDeadDays, setDraftDeadDays] = useState(null);
+  const [draftMult, setDraftMult] = useState(null);
+  const [draftLead, setDraftLead] = useState(null);
   const [draftWeekly, setDraftWeekly] = useState(null);
   const [holidayDate, setHolidayDate] = useState('');
   const [holidayName, setHolidayName] = useState('');
@@ -25,10 +27,12 @@ export default function Settings({ onNotify }) {
 
   const allowedTime =
     draftTime !== null ? draftTime : data?.allowed_check_in_time || '09:15';
-  const faceThreshold =
-    draftThreshold !== null
-      ? draftThreshold
-      : String(data?.face_match_threshold ?? 0.52);
+  const deadStockDays =
+    draftDeadDays !== null ? draftDeadDays : String(data?.dead_stock_days ?? 30);
+  const abnormalMultiplier =
+    draftMult !== null ? draftMult : String(data?.abnormal_usage_multiplier ?? 2.0);
+  const defaultLeadDays =
+    draftLead !== null ? draftLead : String(data?.default_lead_time_days ?? 5);
   const weeklyHolidays =
     draftWeekly !== null ? draftWeekly : data?.weekly_holidays || [0];
 
@@ -45,13 +49,17 @@ export default function Settings({ onNotify }) {
     try {
       await api.put('/settings', {
         allowed_check_in_time: allowedTime,
-        face_match_threshold: Number(faceThreshold),
+        dead_stock_days: Number(deadStockDays),
+        abnormal_usage_multiplier: Number(abnormalMultiplier),
+        default_lead_time_days: Number(defaultLeadDays),
         weekly_holidays: weeklyHolidays,
       });
       setDraftTime(null);
-      setDraftThreshold(null);
+      setDraftDeadDays(null);
+      setDraftMult(null);
+      setDraftLead(null);
       setDraftWeekly(null);
-      onNotify('success', 'Attendance & biometric settings updated');
+      onNotify('success', 'Attendance & inventory intelligence settings updated');
       await reload();
     } catch (err) {
       onNotify('error', err.message);
@@ -94,9 +102,9 @@ export default function Settings({ onNotify }) {
         <section className="panel">
           <div className="panel-header">
             <div>
-              <h2>Attendance & Recognition Policy</h2>
+              <h2>Operations Policy & Smart Stock Guardian</h2>
               <p className="muted">
-                Configure check-in cutoff time, biometric distance threshold, and weekly offs
+                Configure attendance cutoffs, weekly holidays, and predictive inventory thresholds
               </p>
             </div>
           </div>
@@ -115,19 +123,47 @@ export default function Settings({ onNotify }) {
                 />
               </label>
 
-              <label>
-                Face Match Distance Threshold (0.25 strict – 0.65 lenient, default 0.52)
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.25"
-                  max="0.85"
-                  className="input"
-                  required
-                  value={faceThreshold}
-                  onChange={(e) => setDraftThreshold(e.target.value)}
-                />
-              </label>
+              <div className="inline-form-grid">
+                <label>
+                  Dead Stock Window (days)
+                  <input
+                    type="number"
+                    min="1"
+                    max="365"
+                    className="input"
+                    required
+                    value={deadStockDays}
+                    onChange={(e) => setDraftDeadDays(e.target.value)}
+                  />
+                </label>
+
+                <label>
+                  Abnormal Usage Multiplier (×)
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="1.2"
+                    max="10"
+                    className="input"
+                    required
+                    value={abnormalMultiplier}
+                    onChange={(e) => setDraftMult(e.target.value)}
+                  />
+                </label>
+
+                <label>
+                  Default Supplier Lead (days)
+                  <input
+                    type="number"
+                    min="1"
+                    max="90"
+                    className="input"
+                    required
+                    value={defaultLeadDays}
+                    onChange={(e) => setDraftLead(e.target.value)}
+                  />
+                </label>
+              </div>
 
               <div>
                 <div className="muted" style={{ marginBottom: 8 }}>

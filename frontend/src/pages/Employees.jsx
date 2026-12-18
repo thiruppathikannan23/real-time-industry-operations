@@ -56,7 +56,9 @@ export default function Employees({ onNotify, onOpenFaceAttendance }) {
         <div className="panel-header">
           <div>
             <h2>Register New Employee</h2>
-            <p className="muted">Add staff to the directory, then enroll their face biometric</p>
+            <p className="muted">
+              Employee IDs map directly to external face biometric terminal badge/user IDs
+            </p>
           </div>
         </div>
         <form className="inline-form-grid" onSubmit={handleAdd}>
@@ -94,7 +96,7 @@ export default function Employees({ onNotify, onOpenFaceAttendance }) {
       <section className="panel">
         <div className="panel-header wrap">
           <div>
-            <h2>Employee Directory & Face Biometric Status</h2>
+            <h2>Employee Directory & Terminal Attendance Status</h2>
             <p className="muted">{employees.length} employees in plant roster</p>
           </div>
           <div className="toolbar">
@@ -109,7 +111,7 @@ export default function Employees({ onNotify, onOpenFaceAttendance }) {
               className="btn btn-secondary"
               onClick={onOpenFaceAttendance}
             >
-              Open Face Registration
+              Open Biometric Terminal Console
             </button>
           </div>
         </div>
@@ -125,8 +127,8 @@ export default function Employees({ onNotify, onOpenFaceAttendance }) {
                   <th>Name</th>
                   <th>Department</th>
                   <th>Role</th>
-                  <th>Face Status</th>
-                  <th>Today</th>
+                  <th>Today’s Status</th>
+                  <th>In / Out</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -137,15 +139,6 @@ export default function Employees({ onNotify, onOpenFaceAttendance }) {
                     <td className="cell-strong">{emp.name}</td>
                     <td>{emp.department || '—'}</td>
                     <td>{emp.role || '—'}</td>
-                    <td>
-                      <span
-                        className={`badge ${
-                          emp.face_registered ? 'badge-ok' : 'badge-warning'
-                        }`}
-                      >
-                        {emp.face_registered ? 'Registered' : 'Not Registered'}
-                      </span>
-                    </td>
                     <td>
                       {emp.today_status ? (
                         <span
@@ -162,6 +155,9 @@ export default function Employees({ onNotify, onOpenFaceAttendance }) {
                       ) : (
                         <span className="muted">Not Checked In</span>
                       )}
+                    </td>
+                    <td className="mono">
+                      {emp.today_check_in || '—'} / {emp.today_check_out || '—'}
                     </td>
                     <td>
                       <button

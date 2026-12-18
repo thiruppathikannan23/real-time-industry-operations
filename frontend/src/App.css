@@ -1322,3 +1322,37 @@ tr.row-low-stock:hover {
     grid-template-columns: 1fr;
   }
 }
+
+.sim-results-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+.sim-box {
+  background: var(--cream);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sim-box strong {
+  font-size: 20px;
+  font-weight: 600;
+  font-family: var(--mono);
+}
+
+.demo-banner {
+  background: var(--lemon-bg);
+  border: 1px solid rgba(125, 91, 8, 0.25);
+  color: var(--lemon-ink);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}

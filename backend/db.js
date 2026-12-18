@@ -156,9 +156,45 @@ db.exec(`
     name TEXT NOT NULL,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
+
+  CREATE TABLE IF NOT EXISTS biometric_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id TEXT UNIQUE NOT NULL,
+    device_name TEXT NOT NULL,
+    location TEXT,
+    connection_mode TEXT DEFAULT 'Webhook',
+    api_endpoint TEXT,
+    pairing_rule TEXT DEFAULT 'first_in_last_out',
+    connection_status TEXT DEFAULT 'Demo Mode',
+    last_sync_at TEXT,
+    last_event_at TEXT,
+    last_error TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS biometric_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    external_event_id TEXT UNIQUE,
+    dedup_key TEXT UNIQUE,
+    device_id TEXT NOT NULL,
+    employee_id INTEGER REFERENCES employees(id) ON DELETE SET NULL,
+    employee_code TEXT NOT NULL,
+    event_timestamp TEXT NOT NULL,
+    event_type TEXT,
+    resolved_action TEXT,
+    source TEXT DEFAULT 'machine_api',
+    is_demo INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'PROCESSED',
+    error_message TEXT,
+    raw_payload TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
 `);
 
 // Safe column extensions on existing tables
+ensureColumn('products', 'estimated_daily_usage', 'REAL');
+ensureColumn('products', 'lead_time_days', 'INTEGER DEFAULT 5');
+ensureColumn('products', 'safety_stock', 'INTEGER');
 ensureColumn('employees', 'employee_code', 'TEXT');
 ensureColumn('employees', 'face_registered', 'INTEGER DEFAULT 0');
 ensureColumn('employees', 'face_descriptor', 'TEXT');
@@ -344,6 +380,28 @@ function seedDatabase() {
   insertSetting.run('allowed_check_in_time', '09:15');
   insertSetting.run('face_match_threshold', '0.52');
   insertSetting.run('weekly_holidays', JSON.stringify([0]));
+  insertSetting.run('dead_stock_days', '30');
+  insertSetting.run('abnormal_usage_multiplier', '2.0');
+  insertSetting.run('default_lead_time_days', '5');
+
+  // Seed default external biometric device if none exists
+  const { deviceCount } = db
+    .prepare('SELECT COUNT(*) AS deviceCount FROM biometric_devices')
+    .get();
+  if (deviceCount === 0) {
+    db.prepare(
+      `INSERT INTO biometric_devices (
+         device_id, device_name, location, connection_mode, pairing_rule, connection_status
+       ) VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      'TERM-GATE-01',
+      'Main Plant Gate Face Terminal',
+      'Plant A — North Entry',
+      'Webhook',
+      'first_in_last_out',
+      'Demo Mode'
+    );
+  }
 
   // Seed a sample holiday if holidays table is empty
   const { holidayCount } = db.prepare('SELECT COUNT(*) AS holidayCount FROM holidays').get();
